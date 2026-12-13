@@ -1,5 +1,27 @@
 import streamlit as st
 
+try:
+    from streamlit_sortables import sort_items
+except ModuleNotFoundError as error:
+    if error.name != "streamlit_sortables":
+        raise
+    sort_items = None
+
+
+def reorder_items(key: str, options: list[str], *, noun: str):
+    """Return a new order for a list of distinct labels."""
+    if sort_items is not None:
+        return sort_items(options, direction="vertical", key=f"{key}-order-{options!r}")
+
+    selected = st.selectbox(f"Move {noun}", options, key=f"{key}-move-{noun}")
+    target = st.selectbox("Move before", ["(end)", *options], key=f"{key}-move-target")
+    if not st.button("Move", key=f"{key}-move-button") or target == selected:
+        return options
+    order = [column for column in options if column != selected]
+    index = len(order) if target == "(end)" else order.index(target)
+    order.insert(index, selected)
+    return order
+
 
 def update(key: str):
     """Update session state to facility persistent behavior."""

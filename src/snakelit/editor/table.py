@@ -15,13 +15,7 @@ import sys
 import polars as pl
 import streamlit as st
 
-try:
-    from streamlit_sortables import sort_items
-except ModuleNotFoundError as error:
-    if error.name != "streamlit_sortables":
-        raise
-    sort_items = None
-
+from ..utils.ui_components import reorder_items
 from .table_schema import coerce_frame, table_errors
 from .schema import schema_editor
 from ..utils import table
@@ -294,17 +288,6 @@ def _drop_empty_rows_by_value(frame: pl.DataFrame):
     return pl.DataFrame(data, schema=frame.schema)
 
 
-def _native_column_order(key: str, options: list[str]):
-    selected = st.selectbox("Move column", options, key=f"{key}-move-column")
-    target = st.selectbox("Move before", ["(end)", *options], key=f"{key}-move-target")
-    if not st.button("Move", key=f"{key}-move-button") or target == selected:
-        return options
-    order = [column for column in options if column != selected]
-    index = len(order) if target == "(end)" else order.index(target)
-    order.insert(index, selected)
-    return order
-
-
 def _add_column(key: str, frame: pl.DataFrame):
     options = list(frame.columns)
     with st.popover("", icon=":material/add:", help="Add a column"):
@@ -351,13 +334,7 @@ def _move_column(key: str, frame: pl.DataFrame):
     options = list(frame.columns)
     with st.popover("", icon=":material/swap_horiz:", help="Reorder columns"):
         if len(options) > 1:
-            if sort_items is None:
-                order = _native_column_order(key, options)
-            else:
-                # Remount after an external change to the column set or order.
-                order = sort_items(
-                    options, direction="vertical", key=f"{key}-order-{options!r}"
-                )
+            order = reorder_items(key, options, noun="column")
         else:
             st.caption("Need at least two columns to reorder.")
             order = options
