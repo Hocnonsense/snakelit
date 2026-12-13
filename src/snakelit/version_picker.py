@@ -72,10 +72,16 @@ class _LazyRefs:
         self.page += 1
         return self.try_select()
 
+    @property
+    def page_count(self):
+        return max(
+            1, (len(self._loaded) + self.ROWS_PER_PAGE - 1) // self.ROWS_PER_PAGE
+        )
+
     def page_str(self):
         desc = f"Page {self.page + 1}"
         if self._done:
-            desc += f"/{len(self._loaded) // self.ROWS_PER_PAGE + 1}"
+            desc += f"/{self.page_count}"
             desc += f" ({len(self._loaded)} total)"
         return desc
 
@@ -90,6 +96,7 @@ class _State:
         self.items = {kind: _LazyRefs(self.load(kind)) for kind in Ref.KINDS}
         self.current = self._resolve(init[0] if init else self.current.name)
         self.kind = self.current.kind
+        self.choosing_page = False
         self.error: str | None = None
 
     def _resolve(self, init_ref: str | None):
@@ -109,6 +116,7 @@ class _State:
     def set_kind(self, kind: str):
         self.open = not self.open if kind == self.kind else True
         self.kind = kind
+        self.choosing_page = False
         self.error = self.items[kind].try_select()
 
     def prev_page(self):
@@ -116,6 +124,15 @@ class _State:
 
     def next_page(self):
         self.error = self.items[self.kind].next_page()
+
+    def toggle_pages(self):
+        self.choosing_page = not self.choosing_page
+
+    def jump_to_page(self, radio_key: str):
+        cache = self.items[self.kind]
+        cache.page = st.session_state[radio_key] - 1
+        self.error = cache.try_select()
+        self.choosing_page = False
 
     def choose(self, ref: Ref):
         self.current = ref
@@ -220,7 +237,7 @@ def version_picker(
             item.button(
                 cache.page_str(),
                 key=f"{key}-page",
-                disabled=True,
+                on_click=state.toggle_pages,
                 width="stretch",
             )
             next_.button(
@@ -230,6 +247,17 @@ def version_picker(
                 width="stretch",
                 on_click=state.next_page,
             )
+            if state.choosing_page:
+                page_key = f"{key}-{kind}-jump"
+                st.radio(
+                    "Go to page",
+                    range(1, cache.page_count + 1),
+                    index=cache.page,
+                    key=page_key,
+                    on_change=state.jump_to_page,
+                    args=(page_key,),
+                )
+                return
 
         selection()
 
