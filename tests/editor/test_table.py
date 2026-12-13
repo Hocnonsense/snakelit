@@ -47,7 +47,7 @@ def test_renders_the_table_without_errors():
 
 
 def test_column_operations_return_the_edited_table(monkeypatch):
-    monkeypatch.setattr("snakelit.editor.table.sort_items", None)
+    monkeypatch.setattr("snakelit.utils.ui_components.sort_items", None)
     at = _app()
 
     at.text_input(key="t-new-column").set_value("extra")

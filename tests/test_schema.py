@@ -3,12 +3,9 @@
 import sys
 from pathlib import Path
 
-import pytest
-
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from snakelit.utils.schema import (  # noqa: E402
-    get_property_type,
     is_schema,
     validate,
 )
@@ -53,11 +50,7 @@ def test_present_required_value_is_valid():
     assert list(validate({"samples": "s.tsv"}, SCHEMA)) == []
 
 
-def test_property_type_detection():
-    assert get_property_type({"properties": {}}) == "properties"
-    assert get_property_type({"patternProperties": {}}) == "patternProperties"
-    with pytest.raises(ValueError):
-        get_property_type({})
+def test_object_schema_detection():
     assert is_schema({"properties": {}})
     assert not is_schema({"type": "string"})
     assert not is_schema(None)
@@ -115,3 +108,30 @@ def test_update_schema_adds_missing_leaves_without_mutating():
     assert schema == {"type": "object", "properties": {"a": {"type": "string"}}}
     assert updated["properties"]["a"] == {"type": "string"}
     assert updated["properties"]["b"] == {"type": "number"}
+
+
+def test_key_array_schema_preserves_name_and_count_constraints():
+    from snakelit.utils.schema import make_key_schema
+
+    obj = {
+        "properties": {"fixed": {"type": "number"}, "optional": {}},
+        "patternProperties": {"^group_": {"type": "object"}},
+        "required": ["fixed"],
+        "minProperties": 2,
+        "maxProperties": 3,
+        "additionalProperties": False,
+        "propertyNames": {"maxLength": 9},
+    }
+    projected = make_key_schema(obj)
+    assert not list(validate(["group_a", "fixed"], projected))
+    for names in (
+        ["fixed"],
+        ["optional", "group_a"],
+        ["fixed", "other"],
+        ["fixed", "group_long"],
+        ["fixed", "fixed"],
+        ["group_a", "group_b", "group_c", "fixed"],
+    ):
+        assert list(validate(names, projected))
+    obj.pop("additionalProperties")
+    assert not list(validate(["fixed", "other"], make_key_schema(obj)))

@@ -56,6 +56,8 @@ def schema_editor(
             with st_container_maxheight(f"{key}-form-container", height=height):
                 candidate = render_form(problems)
         else:
+            # Streamlit discards hidden widgets; discard their application-owned drafts too.
+            st.session_state.pop(f"{key}:form-state", None)
             try:
                 text = data.decode("utf-8")
             except UnicodeDecodeError:
