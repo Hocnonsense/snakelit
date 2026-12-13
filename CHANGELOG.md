@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.3.0](https://github.com/Hocnonsense/snakelit/compare/v0.2.2...v0.3.0) (2026-12-13)
+
+
+### Features
+
+* config editor ([#16](https://github.com/Hocnonsense/snakelit/issues/16)) ([919dcce](https://github.com/Hocnonsense/snakelit/commit/919dcce3b733da66a19ebef9342673a93432130e))
+
+
+### Bug Fixes
+
+* default use small width and enable jump between pages ([#14](https://github.com/Hocnonsense/snakelit/issues/14)) ([ec3ff83](https://github.com/Hocnonsense/snakelit/commit/ec3ff83cd471ec3cce858752a6baae0147c13c41))
+
 ## [0.2.2](https://github.com/Hocnonsense/snakelit/compare/v0.2.1...v0.2.2) (2026-11-22)
 
 
