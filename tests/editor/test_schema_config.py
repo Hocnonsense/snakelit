@@ -463,7 +463,15 @@ schema_config(b"a: [other]", [], key="cfg-other")
     at.radio(key="cfg-editor-mode").set_value("Text Editor").run()
     at.text_area(key="cfg-editor").set_value("b: [same]\na: [same]\nc: [new]\n").run()
     at.radio(key="cfg-editor-mode").set_value("Form").run()
-    fields = [w for w in at.text_input if w.key and not w.key.startswith("cfg-other")]
+    fields = [
+        w
+        for w in at.text_input
+        if w.key
+        and w.key.startswith("cfg-")
+        and ":keys:" not in w.key
+        and ":row:" in w.key
+        and not w.key.startswith("cfg-other")
+    ]
     assert [(w.key, w.value) for w in fields] == [
         ("cfg-b:row:0", "same"),
         ("cfg-a:row:0", "same"),
@@ -472,3 +480,49 @@ schema_config(b"a: [other]", [], key="cfg-other")
     assert at.text_input(key="cfg-other-a:row:1").value == ""
     at.button(key="cfg-a:add").click().run()
     assert at.text_input(key="cfg-a:row:1").value == ""
+
+
+def test_key_tab_edits_only_its_mapping_and_preserves_values(monkeypatch):
+    from snakelit.utils import yaml
+
+    monkeypatch.setattr("snakelit.utils.ui_components.sort_items", None)
+    at = _root_app(
+        b"fixed: keep\nsections: {a: {x: 1}, b: {x: 2}}",
+        {
+            "properties": {
+                "fixed": {"type": "string"},
+                "sections": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "object",
+                        "properties": {"x": {"type": "integer"}},
+                    },
+                },
+            },
+            "required": ["fixed"],
+        },
+    )
+    assert at.tabs[0].label == "✎"
+    at.button(key="root:keys::0:row:0:delete").click().run()
+    assert at.get("toast") and at.session_state.updated is None
+    assert not at.error
+    at.run()
+    assert not at.get("toast")
+    key = "root:keys:sections:0"
+    at.text_input(key=f"{key}:row:0").set_value("b").run()
+    assert at.get("toast") and at.session_state.updated is None
+    key = "root:keys:sections:1"
+    at.text_input(key=f"{key}:row:0").set_value("renamed").run()
+    assert yaml.load(at.session_state.updated)["sections"]["renamed"] == {"x": 1}
+    at.button(key=f"{key}:add").click().run()
+    at.text_input(key=f"{key}:row:2").set_value("third").run()
+    at.selectbox(key=f"{key}-move-item").set_value("third")
+    at.selectbox(key=f"{key}-move-target").set_value("renamed")
+    at.button(key=f"{key}-move-button").click().run()
+    at.button(key=f"{key}:row:2:delete").click().run()
+    cfg = yaml.load(at.session_state.updated)
+    assert list(cfg["sections"]) == ["third", "renamed"]
+    assert cfg == {
+        "fixed": "keep",
+        "sections": {"third": {}, "renamed": {"x": 1}},
+    }

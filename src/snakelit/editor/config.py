@@ -8,9 +8,16 @@ import re
 from typing import Any, Callable, Mapping
 
 import streamlit as st
+from referencing.exceptions import Unresolvable
 
 from ..utils.ui_components import reorder_items
-from ..utils.schema import infer_type, is_schema, property_schema, validate
+from ..utils.schema import (
+    infer_type,
+    is_schema,
+    make_key_schema,
+    property_schema,
+    validate,
+)
 from ..utils import json, yaml
 from .schema import schema_editor
 
@@ -64,10 +71,15 @@ def schema_config(
     def render_form(problems: list[str]) -> bytes | None:
         original = dump(config)
         if isinstance(config, dict):
+            state = st.session_state.setdefault(f"{key}:form-state", {})
+            draft = state.get("object-draft")
+            if draft is None or draft[0] != original:
+                draft = (original, config)
+                state["object-draft"] = draft
+            edited = draft[1]
             create_form(
-                config, schema, "", key_prefix=key, edit_file=edit_file, errors=problems
+                edited, schema, "", key_prefix=key, edit_file=edit_file, errors=problems
             )
-            edited = config
         else:
             # Render an incompatible root as its actual type. Validation can then
             # report the mismatch without the widget silently coercing the value.
@@ -142,27 +154,108 @@ def create_form(
                 edit_file=edit_file,
                 errors=errors,
             )
-        elif input_dict is not None and not is_schema(input_dict):
+        elif input_dict and input_dict.get("type") and not is_schema(input_dict):
             config[key] = _raw(
                 value, label, f"{key_prefix}-{unique_element_id}", None, errors
             )
         else:
             new_tabs.append((key, label, value))
 
-    if new_tabs:
-        tabs = st.tabs([label for _, label, _ in new_tabs])
-        for tab, (key, _, value) in enumerate(new_tabs):
-            updated_parent_key = update_key(parent_key, key)
-            new_schema = property_schema(schema, key)
-            with tabs[tab]:
-                create_form(
-                    value,
-                    new_schema,
-                    updated_parent_key,
-                    key_prefix=key_prefix,
-                    edit_file=edit_file,
-                    errors=errors,
-                )
+    edit_tab, *sections = st.tabs(["✎", *(label for _, label, _ in new_tabs)])
+    for tab, (key, _, value) in zip(sections, new_tabs):
+        with tab:
+            create_form(
+                value,
+                property_schema(schema, key),
+                update_key(parent_key, key),
+                key_prefix=key_prefix,
+                edit_file=edit_file,
+                errors=errors,
+            )
+    with edit_tab:
+        _edit_keys(
+            config, schema or {}, f"{key_prefix}:keys:{parent_key}", key_prefix, errors
+        )
+
+
+def _edit_keys(
+    config: dict, schema: Mapping, key: str, form_key: str, errors: list[str] | None
+) -> bool:
+    names = list(config)
+    key_schema = make_key_schema(schema)
+    state = st.session_state.setdefault(f"{form_key}:form-state", {})
+    revision = state.get(f"{key}:revision", 0)
+    message = state.pop(f"{key}:error", None)
+    if message:
+        st.toast(message)
+    edited = array_form(
+        "Fields",
+        names,
+        f"{key}:{revision}",
+        form_key=form_key,
+        schema=key_schema,
+        errors=errors,
+    )
+    # An empty Add row has no field name yet. Other named rows remain editable.
+    names_after = [name for name in edited if name != "" or name in config]
+    if names_after == names:
+        return False
+
+    added = set(names_after).difference(names)
+    removed = set(names).difference(names_after)
+    problem = None
+    if len(set(names_after)) != len(names_after) or any(
+        not name.strip() for name in added
+    ):
+        problem = "Enter a nonempty, unused field name."
+    elif removed.intersection(schema.get("required", ())):
+        problem = "Required fields must keep their names."
+    elif added and removed:
+        if removed.intersection(schema.get("properties", {})):
+            problem = "Schema-defined fields cannot be renamed."
+        elif (
+            len(added) != 1
+            or len(removed) != 1
+            or sum(a != b for a, b in zip(names, names_after)) != 1
+        ):
+            problem = "Rename one field at a time."
+
+    if not problem:
+        try:
+            violation = next(validate(names_after, key_schema), None)
+            # Let users repair an already-invalid key list one field at a time.
+            if violation and not next(validate(names, key_schema), None):
+                problem = violation
+        except Unresolvable:
+            # A propertyNames reference may need the enclosing document's scope.
+            # The full config is validated with its original schema before saving.
+            pass
+
+    if problem:
+        # Reopen the accepted list so a rejected edit cannot affect the next comparison.
+        state[f"{key}:revision"] = revision + 1
+        state[f"{key}:error"] = problem
+        st.rerun()
+
+    if added and removed:
+        config[added.pop()] = config.pop(removed.pop())
+    else:
+        for name in added:
+            rule = property_schema(schema, name) or {}
+            types = _types(rule)
+            if "default" in rule:
+                config[name] = rule["default"]
+            elif "object" in types or is_schema(rule):
+                config[name] = {}
+            elif "array" in types:
+                config[name] = []
+            else:
+                config[name] = None
+    ordered = {name: config[name] for name in names_after}
+    config.clear()
+    config.update(ordered)
+
+    st.rerun()
 
 
 def get_input_element(
@@ -331,9 +424,9 @@ def array_form(
     state_key = f"{key}:rows"
     ids = state.setdefault(f"{key}:ids", count())
     draft = state.get(state_key)
-    if draft is None or repr(value) != repr(draft[0]):
+    original = yaml.dump(value)
+    if draft is None or original not in draft[0]:
         rows = [(next(ids), item) for item in value]
-        state[state_key] = (value, rows)
     else:
         rows = draft[1]
 
@@ -369,6 +462,7 @@ def array_form(
                 )
         result.append(edited)
 
+    state[state_key] = ((original, yaml.dump(result)), rows)
     with st.container(horizontal=True, gap="small"):
         st.button(
             "Add",

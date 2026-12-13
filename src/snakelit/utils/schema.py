@@ -23,36 +23,91 @@ from .yaml import SCIENTIFIC_FLOAT
 _EMPTY = ("", None)
 
 
-def get_property_type(schema: Mapping[str, Any]):
-    """Return ``"properties"`` or ``"patternProperties"`` for ``schema``."""
-    if "properties" in schema:
-        return "properties"
-    if "patternProperties" in schema:
-        return "patternProperties"
-    raise ValueError(
-        "Wrong schema structure, use either properties or patternProperties"
-    )
+_PROPERTY_RULES = ("properties", "patternProperties", "additionalProperties")
 
 
-def is_schema(schema):
-    """Whether ``schema`` describes an object with named entries."""
-    return isinstance(schema, Mapping) and (
-        "properties" in schema or "patternProperties" in schema
-    )
+def _named_property(schema: Mapping, name: str) -> tuple[str, str] | None:
+    if name in schema.get("properties", {}):
+        return "properties", name
+    for pattern in schema.get("patternProperties", {}):
+        if re.search(pattern, name):
+            return "patternProperties", pattern
+    return None
+
+
+def is_schema(schema: Mapping[str, Any] | None) -> bool:
+    """Whether the schema explicitly allows objects or describes their fields."""
+    if not isinstance(schema, Mapping):
+        return False
+    types = schema.get("type")
+    if types is None:
+        return (
+            any(keyword in schema for keyword in _PROPERTY_RULES)
+            or "required" in schema
+        )
+    return types == "object" if isinstance(types, str) else "object" in types
 
 
 def property_schema(
     schema: Mapping[str, Any] | None, name: str
 ) -> Mapping[str, Any] | None:
-    """Return the subschema for ``name``, matching patterns when needed."""
+    """Find an editing schema for a named, pattern-matched or additional field."""
     if schema is None or not is_schema(schema):
-        return
-    if "properties" in schema:
-        return (schema.get("properties") or {}).get(name)
-    for pattern, subschema in (schema.get("patternProperties") or {}).items():
-        if re.search(pattern, name):
-            return subschema
-    return
+        return None
+    rule = _named_property(schema, name)
+    subschema = schema[rule[0]][rule[1]] if rule else schema.get("additionalProperties")
+    return subschema if isinstance(subschema, Mapping) else None
+
+
+def make_key_schema(schema: Mapping[str, Any]) -> dict[str, Any]:
+    """Project this object's name and cardinality rules onto its ordered keys."""
+    names = list(schema.get("properties", {}))
+    patterns = list(schema.get("patternProperties", {}))
+    items: dict[str, Any] = {"type": "string", "default": ""}
+    constraints = []
+    name_rule = schema.get("propertyNames", True)
+    if name_rule is not True:
+        constraints.append(name_rule)
+    if schema.get("additionalProperties") is False:
+        if patterns:
+            allowed = [{"pattern": pattern} for pattern in patterns]
+            if names:
+                allowed.append({"enum": names})
+            constraints.append({"anyOf": allowed})
+        elif names:
+            items["enum"] = names
+        else:
+            constraints.append(False)
+    elif names:
+        items["examples"] = names
+
+    if constraints:
+        items["allOf"] = constraints
+    if isinstance(name_rule, Mapping) and "enum" in name_rule:
+        # Offer the finite list of valid choices in the form.
+        choices = [
+            name
+            for name in name_rule["enum"]
+            if isinstance(name, str)
+            and (
+                schema.get("additionalProperties") is not False
+                or name in names
+                or any(re.search(p, name) for p in patterns)
+            )
+        ]
+        if choices:
+            items["enum"] = choices
+
+    result = {"type": "array", "items": items, "uniqueItems": True}
+    if schema.get("required"):
+        result["allOf"] = [{"contains": {"const": name}} for name in schema["required"]]
+    for source, target in (
+        ("minProperties", "minItems"),
+        ("maxProperties", "maxItems"),
+    ):
+        if source in schema:
+            result[target] = schema[source]
+    return result
 
 
 @overload
@@ -146,30 +201,24 @@ def update_schema(schema: Mapping, config: Mapping) -> dict:
     unmatched key is left alone instead of becoming a new pattern.
     """
     updated = copy.deepcopy(dict(schema))
-    prop_key = get_property_type(updated)
-    nested: list[tuple[str, Mapping]] = []
-    for key, value in config.items():
-        if isinstance(value, Mapping):
-            nested.append((key, value))
-        elif prop_key == "properties":
-            updated[prop_key].setdefault(key, infer_type(value))
-
-    for key, value in nested:
-        if prop_key == "patternProperties":
-            matched = next(
-                (pattern for pattern in updated[prop_key] if re.search(pattern, key)),
-                None,
-            )
-            if matched is None:
+    if not is_schema(schema):
+        raise ValueError("Expected an object schema")
+    for name, value in config.items():
+        rule = _named_property(updated, name)
+        if rule is None:
+            # Keep wildcard rules (including additionalProperties: false) intact.
+            if "additionalProperties" in updated or (
+                "patternProperties" in updated and "properties" not in updated
+            ):
                 continue
-            target = matched
-        else:
-            target = key
-        subschema = updated[prop_key].get(target)
-        if subschema is None:
-            subschema = infer_schema(value)
-            updated[prop_key][target] = subschema
-        updated[prop_key][target] = update_schema(subschema, value)
+            updated.setdefault("properties", {})[name] = (
+                infer_schema(value) if isinstance(value, Mapping) else infer_type(value)
+            )
+        elif isinstance(value, Mapping):
+            keyword, field = rule
+            subschema = updated[keyword][field]
+            if is_schema(subschema):
+                updated[keyword][field] = update_schema(subschema, value)
     return updated
 
 
