@@ -159,3 +159,23 @@ st.session_state.repo = repository_picker(["a/first", "b/second"], initial="b/se
     at.selectbox(key="wf-source").set_value("a/first").run()
     at.selectbox(key="wf-source").set_value("Enter URL in text box").run()
     assert at.session_state.repo == "manual/repo"
+
+
+def test_jump_to_cached_pages_and_one_confirmed_next_page():
+    script = PAGED_SCRIPT.replace("range(1, 46)", "range(1, 61)")
+    at = AppTest.from_string(script).run()
+    _button(at, "snakelit-refs-kind-tag").click().run()
+    _button(at, "snakelit-refs-page").click().run()
+    assert at.radio(key="snakelit-refs-tag-jump").options == ["1", "2"]
+    at.radio(key="snakelit-refs-tag-jump").set_value(2).run()
+    assert at.radio[0].options[0].startswith("v21 (")
+    _button(at, "snakelit-refs-prev").click().run()
+    _button(at, "snakelit-refs-page").click().run()
+    assert at.radio(key="snakelit-refs-tag-jump").options == ["1", "2", "3"]
+    at.radio(key="snakelit-refs-tag-jump").set_value(3).run()
+    assert _button(at, "snakelit-refs-page").label == "Page 3/3 (60 total)"
+    assert _button(at, "snakelit-refs-next").disabled
+    _button(at, "snakelit-refs-page").click().run()
+    assert at.radio(key="snakelit-refs-tag-jump").options == ["1", "2", "3"]
+    at.radio(key="snakelit-refs-tag-jump").set_value(1).run()
+    assert at.radio[0].options[0].startswith("v1 (")

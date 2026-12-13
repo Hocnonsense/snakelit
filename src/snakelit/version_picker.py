@@ -17,6 +17,7 @@ from __future__ import annotations
 from typing import Callable, Iterable, Self
 
 import streamlit as st
+from streamlit.elements.lib.dialog import DialogWidth
 
 from .types import Ref
 from .utils.ui_components import persistent_text_input
@@ -71,10 +72,16 @@ class _LazyRefs:
         self.page += 1
         return self.try_select()
 
+    @property
+    def page_count(self):
+        return max(
+            1, (len(self._loaded) + self.ROWS_PER_PAGE - 1) // self.ROWS_PER_PAGE
+        )
+
     def page_str(self):
         desc = f"Page {self.page + 1}"
         if self._done:
-            desc += f"/{len(self._loaded) // self.ROWS_PER_PAGE + 1}"
+            desc += f"/{self.page_count}"
             desc += f" ({len(self._loaded)} total)"
         return desc
 
@@ -89,6 +96,7 @@ class _State:
         self.items = {kind: _LazyRefs(self.load(kind)) for kind in Ref.KINDS}
         self.current = self._resolve(init[0] if init else self.current.name)
         self.kind = self.current.kind
+        self.choosing_page = False
         self.error: str | None = None
 
     def _resolve(self, init_ref: str | None):
@@ -108,6 +116,7 @@ class _State:
     def set_kind(self, kind: str):
         self.open = not self.open if kind == self.kind else True
         self.kind = kind
+        self.choosing_page = False
         self.error = self.items[kind].try_select()
 
     def prev_page(self):
@@ -115,6 +124,15 @@ class _State:
 
     def next_page(self):
         self.error = self.items[self.kind].next_page()
+
+    def toggle_pages(self):
+        self.choosing_page = not self.choosing_page
+
+    def jump_to_page(self, radio_key: str):
+        cache = self.items[self.kind]
+        cache.page = st.session_state[radio_key] - 1
+        self.error = cache.try_select()
+        self.choosing_page = False
 
     def choose(self, ref: Ref):
         self.current = ref
@@ -149,13 +167,22 @@ def _pick(state: _State, choices: dict[str, Ref], picker_key: str) -> None:
         state.choose(ref)
 
 
-def version_picker(init_ref: str | None, load: LoadRefs, *, key: str = "snakelit-refs"):
-    """Render the ref selector and return the chosen ``Ref`` (or ``None``)."""
+def version_picker(
+    init_ref: str | None,
+    load: LoadRefs,
+    *,
+    key: str = "snakelit-refs",
+    width: DialogWidth = "small",
+    show_controls: bool = True,
+):
+    """Return the chosen ref, optionally hiding the selection controls."""
     try:
         state = _State.get(key, load, init_ref)
     except Exception as error:  # noqa: BLE001 - shown to the user
         st.error(f"Could not load refs: {error}")
         return None
+    if not show_controls:
+        return state.current
     tag, branch, commit = _current_refs(state)
     widths = [4 if tag else 0.6, 4 if branch else 0.6, 6, 1]
     columns = st.columns(widths, vertical_alignment="center")
@@ -168,14 +195,16 @@ def version_picker(init_ref: str | None, load: LoadRefs, *, key: str = "snakelit
             on_click=state.set_kind,
             args=(kind,),
         )
-    columns[3].button("↻", key=f"{key}-refresh", on_click=state.refresh)
+    columns[3].button(
+        "↻", key=f"{key}-refresh", width="stretch", on_click=state.refresh
+    )
 
     if state.open:
         kind = state.kind
 
         @st.dialog(
             f"Select a {kind}",
-            width="large",
+            width=width,
             on_dismiss=lambda: setattr(state, "open", False),
         )
         def selection():
@@ -213,7 +242,7 @@ def version_picker(init_ref: str | None, load: LoadRefs, *, key: str = "snakelit
             item.button(
                 cache.page_str(),
                 key=f"{key}-page",
-                disabled=True,
+                on_click=state.toggle_pages,
                 width="stretch",
             )
             next_.button(
@@ -223,6 +252,17 @@ def version_picker(init_ref: str | None, load: LoadRefs, *, key: str = "snakelit
                 width="stretch",
                 on_click=state.next_page,
             )
+            if state.choosing_page:
+                page_key = f"{key}-{kind}-jump"
+                st.radio(
+                    "Go to page",
+                    range(1, cache.page_count + 1),
+                    index=cache.page,
+                    key=page_key,
+                    on_change=state.jump_to_page,
+                    args=(page_key,),
+                )
+                return
 
         selection()
 
