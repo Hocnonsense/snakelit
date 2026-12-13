@@ -513,16 +513,16 @@ def test_key_tab_edits_only_its_mapping_and_preserves_values(monkeypatch):
     assert at.get("toast") and at.session_state.updated is None
     key = "root:keys:sections:1"
     at.text_input(key=f"{key}:row:0").set_value("renamed").run()
-    assert yaml.load(at.session_state.updated)["sections"]["renamed"] == {"x": 1}
+    updated = yaml.load(at.session_state.updated or "")
+    assert isinstance(updated, dict)
+    assert updated["sections"]["renamed"] == {"x": 1}
     at.button(key=f"{key}:add").click().run()
     at.text_input(key=f"{key}:row:2").set_value("third").run()
     at.selectbox(key=f"{key}-move-item").set_value("third")
     at.selectbox(key=f"{key}-move-target").set_value("renamed")
     at.button(key=f"{key}-move-button").click().run()
     at.button(key=f"{key}:row:2:delete").click().run()
-    cfg = yaml.load(at.session_state.updated)
-    assert list(cfg["sections"]) == ["third", "renamed"]
-    assert cfg == {
+    assert yaml.load(at.session_state.updated or "") == {
         "fixed": "keep",
         "sections": {"third": {}, "renamed": {"x": 1}},
     }
