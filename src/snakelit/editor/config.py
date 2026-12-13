@@ -2,19 +2,14 @@
 
 from __future__ import annotations
 
+from itertools import count
 import math
 import re
 from typing import Any, Callable, Mapping
 
 import streamlit as st
 
-try:
-    from streamlit_tags import st_tags
-except ModuleNotFoundError as error:
-    if error.name != "streamlit_tags":
-        raise
-    st_tags = None
-
+from ..utils.ui_components import reorder_items
 from ..utils.schema import infer_type, is_schema, property_schema, validate
 from ..utils import json, yaml
 from .schema import schema_editor
@@ -77,7 +72,7 @@ def schema_config(
             # Render an incompatible root as its actual type. Validation can then
             # report the mismatch without the widget silently coercing the value.
             inferred = infer_type(config)
-            field_schema = {**inferred, **(schema or {})}
+            field_schema = {"type": inferred["type"], **(schema or {})}
             types = _types(field_schema)
             if len(types) != 1 or (
                 inferred["type"] not in types
@@ -89,7 +84,7 @@ def schema_config(
                 config,
                 field_schema,
                 f"{key}:root",
-                required=False,
+                form_key=key,
                 edit_file=edit_file,
                 errors=problems,
             )
@@ -132,30 +127,31 @@ def create_form(
 ):
     """Render the config in place, using a separate widget namespace per editor."""
     required_fields = (schema or {}).get("required", [])
-    new_tabs = []
+    new_tabs: list[tuple[str, str, dict]] = []
     for key, value in config.items():
         unique_element_id = update_key(parent_key, key)
         input_dict = property_schema(schema, key)
+        label = f"**{key}**" if key in required_fields else key
         if not isinstance(value, dict):
             config[key] = get_input_element(
-                key,
+                label,
                 value,
-                input_dict or infer_type(value),
+                input_dict or ({} if isinstance(value, list) else infer_type(value)),
                 f"{key_prefix}-{unique_element_id}",
-                required=key in required_fields,
+                form_key=key_prefix,
                 edit_file=edit_file,
                 errors=errors,
             )
         elif input_dict is not None and not is_schema(input_dict):
             config[key] = _raw(
-                value, key, f"{key_prefix}-{unique_element_id}", None, errors
+                value, label, f"{key_prefix}-{unique_element_id}", None, errors
             )
         else:
-            new_tabs.append((key, value))
+            new_tabs.append((key, label, value))
 
     if new_tabs:
-        tabs = st.tabs([key for key, _ in new_tabs])
-        for tab, (key, value) in enumerate(new_tabs):
+        tabs = st.tabs([label for _, label, _ in new_tabs])
+        for tab, (key, _, value) in enumerate(new_tabs):
             updated_parent_key = update_key(parent_key, key)
             new_schema = property_schema(schema, key)
             with tabs[tab]:
@@ -170,19 +166,30 @@ def create_form(
 
 
 def get_input_element(
-    label: str,
+    caption: str,
     value,
     input_dict: Mapping[str, Any],
     key: str,
     *,
-    required: bool,
+    form_key: str | None = None,
     edit_file: Callable[[str], None] | None,
     errors: list[str] | None = None,
 ):
     """Render a field and return its value to the caller's config."""
     help_text = input_dict.get("description")
-    caption = f"{label} *" if required else label
     types = _types(input_dict)
+
+    if isinstance(value, list):
+        return array_form(
+            caption,
+            value,
+            key,
+            schema=input_dict,
+            form_key=form_key,
+            help_text=help_text,
+            edit_file=edit_file,
+            errors=errors,
+        )
 
     if isinstance(input_dict.get("enum"), list):
         options = list(input_dict["enum"])
@@ -195,9 +202,6 @@ def get_input_element(
             key=key,
             help=help_text,
         )
-
-    if isinstance(value, list):
-        return _array(value, input_dict, caption, key, help_text, errors)
 
     if isinstance(value, Mapping):
         return _raw(value, caption, key, help_text, errors)
@@ -305,70 +309,85 @@ def _parse_number(text: str):
         return stripped
 
 
-def _array(
-    value: list,
-    schema: Mapping[str, Any],
-    caption: str,
+def array_form(
+    label: str,
+    value,
     key: str,
-    help_text: str | None,
-    errors: list[str] | None,
+    *,
+    form_key: str | None = None,
+    schema: Mapping[str, Any] | None = None,
+    help_text: str | None = None,
+    edit_file: Callable[[str], None] | None = None,
+    errors: list[str] | None = None,
 ):
-    items = schema.get("items") or {}
+    """Edit, add, remove and reorder individual array items."""
     if not isinstance(value, list):
-        value = [] if value is None else [value]
+        value = [value]
+    items = (schema or {}).get("items")
+    item_schema = items if isinstance(items, Mapping) else {}
+    if form_key is None:
+        form_key = key
+    state = st.session_state.setdefault(f"{form_key}:form-state", {})
+    state_key = f"{key}:rows"
+    ids = state.setdefault(f"{key}:ids", count())
+    draft = state.get(state_key)
+    if draft is None or repr(value) != repr(draft[0]):
+        rows = [(next(ids), item) for item in value]
+        state[state_key] = (value, rows)
+    else:
+        rows = draft[1]
 
-    string_items = _types(items) == ["string"] and all(
-        isinstance(item, str) for item in value
-    )
-    if (
-        st_tags is not None
-        and string_items
-        and schema.get("uniqueItems")
-        and len(set(value)) == len(value)
-    ):
-        return handle_array_input(caption, value, key)
+    def add_row():
+        row_id = next(ids)
+        types = _types(item_schema)
+        seed = item_schema.get("default")
+        if seed is None:
+            seed = [] if "array" in types else {} if "object" in types else None
+        rows.append((row_id, seed))
 
-    if (
-        any(
-            item is None
-            or isinstance(item, str)
-            and (not item or "\n" in item or "\r" in item)
-            for item in value
+    st.markdown(label, help=help_text)
+    result = []
+    for index, (row_id, item) in enumerate(rows):
+        widget_key = f"{key}:row:{row_id}"
+        with st.container(horizontal=True, vertical_alignment="bottom", gap="small"):
+            st.button(
+                "×",
+                key=f"{key}:row:{index}:delete",
+                help=f"Delete item {index + 1}",
+                on_click=rows.pop,  # type: ignore
+                args=(index,),
+            )
+            with st.container():
+                edited = get_input_element(
+                    f"{label} · {index + 1}",
+                    item,
+                    item_schema or ({} if isinstance(item, list) else infer_type(item)),
+                    widget_key,
+                    form_key=form_key,
+                    edit_file=edit_file,
+                    errors=errors,
+                )
+        result.append(edited)
+
+    with st.container(horizontal=True, gap="small"):
+        st.button(
+            "Add",
+            key=f"{key}:add",
+            on_click=add_row,
         )
-        or (any(isinstance(item, str) for item in value) and not string_items)
-        or is_schema(items)
-        or "array" in _types(items)
-        or any(isinstance(item, (Mapping, list)) for item in value)
-    ):
-        parsed = _raw(value, caption, key, help_text, errors)
-        if not isinstance(parsed, list):
-            _field_error(f"{caption}: expected a list", errors)
-            return value
-        return parsed
-
-    text = "\n".join("" if item is None else str(item) for item in value)
-    edited = st.text_area(
-        f"{caption} (one value per line)",
-        value=text,
-        key=key,
-        help=help_text,
-        height=min(200, 40 + 22 * max(1, len(value))),
-    )
-    if edited == text:
-        return value
-    if string_items:
-        return edited.splitlines()
-    parsed = []
-    for line in edited.splitlines():
-        if not line.strip():
-            continue
-        try:
-            item = yaml.load(line)
-        except Exception:  # noqa: BLE001 - shown to the user
-            _field_error(f"Invalid value in {caption}: {line!r}", errors)
-            return value
-        parsed.append(line.strip() if isinstance(item, (dict, list)) else item)
-    return parsed
+        with st.popover("Reorder", disabled=len(result) < 2):
+            if len(result) >= 2:
+                names = [str(item) for item in result]
+                if len(set(names)) != len(names):
+                    names = [f"{i}. {name}" for i, name in enumerate(names, 1)]
+                labels = {name: i for i, name in enumerate(names)}
+                order = reorder_items(key, list(labels), noun="item")
+                if sorted(order) == sorted(labels) and list(order) != list(labels):
+                    reordered = [rows[labels[name]] for name in order]
+                    if [result[labels[name]] for name in order] != result:
+                        rows[:] = reordered
+                        st.rerun()
+    return result
 
 
 def _field_error(message: str, errors: list[str] | None):
@@ -401,15 +420,6 @@ def _types(schema: Mapping[str, Any]) -> list[str]:
     if isinstance(declared, str):
         return [declared]
     return list(declared or ())
-
-
-def handle_array_input(label: str, value, key: str):
-    """Handle input for array types."""
-    # cannot differentiate type here ~ no way to represent array of ints or floats except stringified
-    if not isinstance(value, list):
-        value = [value]
-    assert st_tags is not None, "streamlit_tags is not installed"
-    return st_tags(label=label, value=value, key=key)
 
 
 def update_key(parent_key: str, new_key: str):

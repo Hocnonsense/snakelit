@@ -73,7 +73,13 @@ def test_renders_one_widget_per_property():
     assert _by_key(at.text_input, "cfg-samples").value == "samples.tsv"
     assert _by_key(at.number_input, "cfg-threads").value == 4
     assert _by_key(at.selectbox, "cfg-mode").value == "fast"
-    assert _by_key(at.text_area, "cfg-values").value == "1\n2"
+    assert [
+        field.value
+        for field in at.number_input
+        if field.key and field.key.startswith("cfg-values:row:")
+    ] == [1, 2]
+    assert at.text_input(key="cfg-samples").label == "**samples**"
+    assert at.number_input(key="cfg-threads").label == "threads"
     assert _by_key(at.number_input, "cfg-params.alpha").value == 0.5
     assert _by_key(at.checkbox, "cfg-params.enabled").value is True
     assert at.session_state["errors"] == []
@@ -84,7 +90,8 @@ def test_edits_are_rebuilt_into_the_config():
     _by_key(at.text_input, "cfg-samples").set_value("other.tsv")
     _by_key(at.number_input, "cfg-threads").set_value(8)
     _by_key(at.selectbox, "cfg-mode").set_value("slow")
-    _by_key(at.text_area, "cfg-values").set_value("3\n4")
+    at.number_input(key="cfg-values:row:0").set_value(3)
+    at.number_input(key="cfg-values:row:1").set_value(4)
     _by_key(at.number_input, "cfg-params.alpha").set_value(0.25)
     at.run()
 
@@ -293,7 +300,8 @@ def test_string_list_keeps_yaml_looking_values_after_an_edit():
         )
     )
     assert at.session_state["updated"] is None
-    _by_key(at.text_area, "cfg-values").set_value("001\ntrue\n001")
+    at.button(key="cfg-values:add").click().run()
+    at.text_input(key="cfg-values:row:2").set_value("001")
     at.run()
     assert at.session_state["edited"]["values"] == ["001", "true", "001"]
 
@@ -337,7 +345,8 @@ def test_text_mode_returns_original_formatting_with_the_edit(native_text_editor)
 
 def test_invalid_field_blocks_other_form_changes():
     at = _app()
-    at.text_area(key="cfg-values").set_value("[")
+    at.button(key="cfg-values:add").click().run()
+    at.text_input(key="cfg-values:row:2").set_value("[")
     at.number_input(key="cfg-threads").set_value(7).run()
     assert not at.exception
     assert at.session_state["errors"]
@@ -379,9 +388,14 @@ def test_list_root_writes_a_json_array_and_validates_items():
 
     at = _root_app(b"[1, 2]", {"type": "array", "items": {"type": "integer"}}, "json")
     assert at.session_state.updated is None
-    at.text_area[0].set_value("3\n4").run()
+    at.number_input[0].set_value(3)
+    at.number_input[1].set_value(4).run()
     assert yaml.load(at.session_state["updated"].decode("utf-8")) == [3, 4]
-    at.text_area[0].set_value("3\nwrong").run()
+    at.button(key="root:root:add").click().run()
+    at.text_input[0].set_value("001").run()
+    assert at.session_state.updated
+    assert yaml.load(at.session_state.updated.decode()) == [3, 4, 1]
+    at.text_input[0].set_value("wrong").run()
     assert at.session_state.errors
     assert at.session_state.updated is None
 
@@ -391,3 +405,70 @@ def test_scalar_root_schema_mismatch_does_not_change_the_value():
     assert at.number_input[0].value == 0.5
     assert at.session_state.errors
     assert at.session_state.updated is None
+
+
+def test_array_survives_writeback_and_external_replacement():
+    at = _app("""
+import streamlit as st
+from snakelit.editor.config import schema_config
+
+source = st.session_state.setdefault("source", b'[{"a": 1}, [2], 1.25]')
+errors = []
+edited = schema_config(source, errors, {"type": "array"}, key="cfg", format="json")
+if edited is not None:
+    st.session_state.source = edited
+    st.rerun()
+""")
+    at.text_area[0].set_value("a: 3").run()
+    import json
+
+    assert json.loads(at.session_state.source) == [{"a": 3}, [2], 1.25]
+    at.button(key="cfg:root:row:0:delete").click().run()
+    assert json.loads(at.session_state.source) == [[2], 1.25]
+    at.session_state.source = b'["external"]'
+    at.run()
+    assert [field.value for field in at.text_input] == ["external"]
+
+
+def test_array_sort_keeps_duplicate_rows_independently_editable(monkeypatch):
+    dragged = False
+
+    def drag(items, *, direction, key):
+        nonlocal dragged
+        if not dragged:
+            dragged = True
+            return [items[2], items[0], items[1]]
+        return items
+
+    monkeypatch.setattr("snakelit.utils.ui_components.sort_items", drag)
+    at = _root_app(b'["a", "b", "a"]', {"type": "array", "items": {"type": "string"}})
+    at.text_input[1].set_value("changed").run()
+    at.button(key="root:root:row:0:delete").click().run()
+    assert [field.value for field in at.text_input] == ["changed", "b"]
+
+
+def test_switching_modes_rebuilds_form_and_row_ids(native_text_editor):
+    at = _app("""
+import streamlit as st
+from snakelit.editor.config import schema_config
+
+source = st.session_state.setdefault("source", b"{a: [same], b: [same]}")
+updated = schema_config(source, [], key="cfg")
+if updated is not None:
+    st.session_state.source = updated
+schema_config(b"a: [other]", [], key="cfg-other")
+""")
+    at.button(key="cfg-a:add").click().run()
+    at.button(key="cfg-other-a:add").click().run()
+    at.radio(key="cfg-editor-mode").set_value("Text Editor").run()
+    at.text_area(key="cfg-editor").set_value("b: [same]\na: [same]\nc: [new]\n").run()
+    at.radio(key="cfg-editor-mode").set_value("Form").run()
+    fields = [w for w in at.text_input if w.key and not w.key.startswith("cfg-other")]
+    assert [(w.key, w.value) for w in fields] == [
+        ("cfg-b:row:0", "same"),
+        ("cfg-a:row:0", "same"),
+        ("cfg-c:row:0", "new"),
+    ]
+    assert at.text_input(key="cfg-other-a:row:1").value == ""
+    at.button(key="cfg-a:add").click().run()
+    assert at.text_input(key="cfg-a:row:1").value == ""
