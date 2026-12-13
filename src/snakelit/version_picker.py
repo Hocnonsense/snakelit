@@ -17,6 +17,7 @@ from __future__ import annotations
 from typing import Callable, Iterable, Self
 
 import streamlit as st
+from streamlit.elements.lib.dialog import DialogWidth
 
 from .types import Ref
 from .utils.ui_components import persistent_text_input
@@ -149,7 +150,13 @@ def _pick(state: _State, choices: dict[str, Ref], picker_key: str) -> None:
         state.choose(ref)
 
 
-def version_picker(init_ref: str | None, load: LoadRefs, *, key: str = "snakelit-refs"):
+def version_picker(
+    init_ref: str | None,
+    load: LoadRefs,
+    *,
+    key: str = "snakelit-refs",
+    width: DialogWidth = "small",
+):
     """Render the ref selector and return the chosen ``Ref`` (or ``None``)."""
     try:
         state = _State.get(key, load, init_ref)
@@ -175,7 +182,7 @@ def version_picker(init_ref: str | None, load: LoadRefs, *, key: str = "snakelit
 
         @st.dialog(
             f"Select a {kind}",
-            width="large",
+            width=width,
             on_dismiss=lambda: setattr(state, "open", False),
         )
         def selection():
