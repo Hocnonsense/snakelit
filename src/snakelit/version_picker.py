@@ -173,13 +173,16 @@ def version_picker(
     *,
     key: str = "snakelit-refs",
     width: DialogWidth = "small",
+    show_controls: bool = True,
 ):
-    """Render the ref selector and return the chosen ``Ref`` (or ``None``)."""
+    """Return the chosen ref, optionally hiding the selection controls."""
     try:
         state = _State.get(key, load, init_ref)
     except Exception as error:  # noqa: BLE001 - shown to the user
         st.error(f"Could not load refs: {error}")
         return None
+    if not show_controls:
+        return state.current
     tag, branch, commit = _current_refs(state)
     widths = [4 if tag else 0.6, 4 if branch else 0.6, 6, 1]
     columns = st.columns(widths, vertical_alignment="center")
@@ -192,7 +195,9 @@ def version_picker(
             on_click=state.set_kind,
             args=(kind,),
         )
-    columns[3].button("↻", key=f"{key}-refresh", on_click=state.refresh)
+    columns[3].button(
+        "↻", key=f"{key}-refresh", width="stretch", on_click=state.refresh
+    )
 
     if state.open:
         kind = state.kind
