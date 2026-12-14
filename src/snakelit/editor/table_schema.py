@@ -7,13 +7,12 @@ Nothing here touches the filesystem.
 
 from __future__ import annotations
 
+import json
 from typing import Iterable, Mapping
 
 import polars as pl
 
 from ..utils.schema import validate
-
-_ARRAY_DTYPE = pl.List(pl.String)
 
 _PRIMITIVE_DTYPES: dict[str, type[pl.DataType]] = {
     "string": pl.Utf8,
@@ -55,26 +54,71 @@ def schema_columns(schema) -> list[str]:
 def field_dtypes(fields: Iterable[str], schema: Mapping):
     """Yield ``(field, dtype)`` for every field in ``fields``.
 
-    A declared ``array`` field maps to ``List(String)`` and a declared primitive
-    to its dtype; a field the schema does not constrain (absent from
-    ``properties`` or without a recognised ``type``) yields ``None`` -- the caller
-    leaves that column untouched.  JSON Schema allows unlisted properties by
-    default, so an unconstrained field is not an error.
+    Nullable fields use the non-null dtype. Keep a union without a single
+    target dtype for validation against the original schema.
     """
     properties = schema.get("properties") if isinstance(schema, dict) else None
     properties = properties if isinstance(properties, dict) else {}
     for name in fields:
         sub = properties.get(name)
-        field_type = sub.get("type") if isinstance(sub, dict) else None
-        yield name, _declared_dtype(field_type)
+        yield name, _declared_dtype(sub)
 
 
-def _declared_dtype(field_type):
-    if isinstance(field_type, (str, list)):
-        if "array" in field_type:
-            return _ARRAY_DTYPE
-        if field_type in _PRIMITIVE_DTYPES:
-            return _PRIMITIVE_DTYPES[field_type]
+def _declared_dtype(schema):
+    if not isinstance(schema, Mapping):
+        return None
+    declared = schema.get("type")
+    types = set(declared) if isinstance(declared, list) else {declared}
+    types.discard("null")
+    if "array" in types:
+        return pl.List(_declared_dtype(schema.get("items")) or pl.String)
+    if types == {"integer", "number"}:
+        return pl.Float64
+    if len(types) == 1:
+        (type_,) = types
+        if type_ in _PRIMITIVE_DTYPES:
+            return _PRIMITIVE_DTYPES[type_]
+
+
+def _invalid_json_constant(token):
+    raise ValueError(f"{token} is not valid JSON")
+
+
+def _array_column(series: pl.Series, dtype: pl.List, errors: list[str] | None):
+    is_text = series.dtype == pl.String
+    if not is_text and not isinstance(series.dtype, pl.List):
+        return series
+
+    def convert(values):
+        cells = [
+            json.loads(value, parse_constant=_invalid_json_constant)
+            if is_text and value is not None
+            else value
+            for value in values
+        ]
+        if any(cell is not None and not isinstance(cell, list) for cell in cells):
+            raise ValueError("expected a JSON array")
+        # Polars accepts booleans as integers even in a strictly typed Series.
+        if dtype.inner.is_numeric() and any(
+            isinstance(item, bool) for cell in cells if cell for item in cell
+        ):
+            raise ValueError("expected numeric array elements, got a boolean")
+        return pl.Series(series.name, cells, dtype=dtype)
+
+    cells = series.to_list()
+    failures = (TypeError, ValueError, OverflowError, pl.exceptions.PolarsError)
+    try:
+        return convert(cells)
+    except failures:
+        # Locate bad cells only when bulk conversion fails. Keep the whole
+        # input column available to the editor until the errors are corrected.
+        if errors is not None:
+            for row, cell in enumerate(cells):
+                try:
+                    convert([cell])
+                except failures as error:
+                    errors.append(f"row {row}, column {series.name!r}: {error}")
+        return series
 
 
 def coerce_frame(
@@ -94,7 +138,7 @@ def coerce_frame(
     changed = False
     for column, dtype in field_dtypes(frame.columns, schema):
         current = frame.schema[column]
-        if current == _ARRAY_DTYPE and dtype != _ARRAY_DTYPE:
+        if current == pl.List(pl.String) and not isinstance(dtype, pl.List):
             # A pivot list the schema does not declare ``array``: at most one
             # value per row (several are an issue).
             lengths = frame[column].list.len().to_list()
@@ -116,19 +160,27 @@ def coerce_frame(
             frame = frame.with_columns(pl.col(column).cast(dtype))
             changed = True
             continue
-        if dtype == _ARRAY_DTYPE:
-            try:
-                frame = frame.with_columns(
-                    pl.col(column).str.json_decode(_ARRAY_DTYPE).alias(column)
-                )
-            except Exception:  # noqa: BLE001 - unparseable values stay as-is
+        if isinstance(dtype, pl.List):
+            # A string is already a valid representation for an array/string union.
+            types = schema["properties"][column]["type"]
+            if current == pl.String and isinstance(types, list) and "string" in types:
                 continue
-            changed = True
+            converted = _array_column(frame[column], dtype, errors)
+            if converted.dtype == dtype:
+                frame = frame.with_columns(converted)
+                changed = True
             continue
         if current == pl.Utf8 and dtype != pl.Utf8:
             frame = frame.with_columns(pl.col(column).replace("", None))
         try:
-            frame = frame.with_columns(pl.col(column).cast(dtype))
+            expr = pl.col(column)
+            if current == pl.String and dtype == pl.Boolean:
+                expr = expr.str.to_lowercase().replace_strict(
+                    {"true": True, "false": False, None: None}, return_dtype=pl.Boolean
+                )
+            else:
+                expr = expr.cast(dtype)
+            frame = frame.with_columns(expr)
         except Exception:  # noqa: BLE001 - unparseable values stay as-is
             continue
         changed = True
