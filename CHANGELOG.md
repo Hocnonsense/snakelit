@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.1](https://github.com/Hocnonsense/snakelit/compare/v0.3.0...v0.3.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* enable dump json to csv ([#17](https://github.com/Hocnonsense/snakelit/issues/17)) ([6e62a2f](https://github.com/Hocnonsense/snakelit/commit/6e62a2fcbe7b113048faee197968454362b02a0c))
+
 ## [0.3.0](https://github.com/Hocnonsense/snakelit/compare/v0.2.2...v0.3.0) (2026-12-13)
 
 
