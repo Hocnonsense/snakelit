@@ -130,6 +130,18 @@ def test_invalid_integer_array_is_preserved_for_validation(value):
     assert table_errors(frame, schema)
 
 
+def test_blank_array_cells_are_absent_for_required_validation():
+    frame = pl.DataFrame({"tags": ["", None, "[]", '[""]']})
+    issues = []
+    converted, _ = coerce_frame(frame, SCHEMA, issues)
+    assert not issues
+    assert converted["tags"].to_list() == [None, None, [], [""]]
+    properties = {"tags": SCHEMA["properties"]["tags"]}
+    assert not table_errors(converted, {"properties": properties})
+    missing = table_errors(converted, {"properties": properties, "required": ["tags"]})
+    assert [message.partition(":")[0] for message in missing] == ["row 0", "row 1"]
+
+
 def test_only_declared_array_strings_are_decoded_as_json():
     schema = {
         "properties": {

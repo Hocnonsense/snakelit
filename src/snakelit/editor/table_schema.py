@@ -7,12 +7,12 @@ Nothing here touches the filesystem.
 
 from __future__ import annotations
 
-import json
 from typing import Iterable, Mapping
 
 import polars as pl
 
 from ..utils.schema import validate
+from ..utils import json
 
 _PRIMITIVE_DTYPES: dict[str, type[pl.DataType]] = {
     "string": pl.Utf8,
@@ -80,22 +80,15 @@ def _declared_dtype(schema):
             return _PRIMITIVE_DTYPES[type_]
 
 
-def _invalid_json_constant(token):
-    raise ValueError(f"{token} is not valid JSON")
-
-
 def _array_column(series: pl.Series, dtype: pl.List, errors: list[str] | None):
     is_text = series.dtype == pl.String
     if not is_text and not isinstance(series.dtype, pl.List):
         return series
 
     def convert(values):
-        cells = [
-            json.loads(value, parse_constant=_invalid_json_constant)
-            if is_text and value is not None
-            else value
-            for value in values
-        ]
+        cells = values
+        if is_text:
+            cells = [json.load(value) if value else None for value in values]
         if any(cell is not None and not isinstance(cell, list) for cell in cells):
             raise ValueError("expected a JSON array")
         # Polars accepts booleans as integers even in a strictly typed Series.
