@@ -107,6 +107,28 @@ def test_load_and_dump_accept_a_suffix_without_dot():
     assert table.dump(frame, "csv") == b"a,b\n1,2\n"
 
 
+@pytest.mark.parametrize("suffix", ["csv", "tsv"])
+def test_dump_serializes_list_cells_only_in_delimited_files(suffix):
+    from snakelit.utils import table
+
+    values = ['quoted "name"', "中文, and tab\t", "line\nbreak"]
+    frame = pl.DataFrame(
+        {
+            "some.tags": [values, [], None],
+            "numbers": [[1, None, 2], [], None],
+            "text": ["[]", "unchanged", None],
+        }
+    )
+    decoded = table.load(table.dump(frame, suffix), suffix)
+    assert decoded is not None
+    for name in ("some.tags", "numbers"):
+        cells = decoded[name].to_list()
+        assert [
+            json.loads(cell) if cell is not None else None for cell in cells
+        ] == frame[name].to_list()
+    assert decoded["text"].equals(frame["text"])
+
+
 def test_load_reports_an_unsupported_suffix():
     from snakelit.utils import table
 
