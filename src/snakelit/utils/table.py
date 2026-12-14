@@ -12,7 +12,7 @@ if TYPE_CHECKING:
     import polars as pl
 
 
-def _extension(source, suffix: str | None) -> str:
+def _extension(source, suffix: str | None):
     """The suffix without the dot, from an explicit one, a path or a named stream."""
     if suffix:
         return suffix.lower().lstrip(".")
@@ -81,18 +81,30 @@ def load(
         return None
 
 
-def dump(data: pl.DataFrame, suffix: str = "csv") -> bytes:
-    """Serialize ``data`` to bytes in the format named by ``suffix``."""
+def dump(data: pl.DataFrame, suffix: str = "csv"):
+    """Serialize a table, writing list cells as JSON arrays in CSV and TSV."""
     ext = _extension("", suffix)
     buffer = BytesIO()
     if ext == "parquet":
         data.write_parquet(buffer)
-    elif ext == "tsv":
-        data.write_csv(buffer, separator="\t")
-    elif ext == "csv":
-        data.write_csv(buffer)
+    elif ext in ("csv", "tsv"):
+        import polars as pl
+
+        # Polars exposes its JSON encoder on structs. Extract the encoded array
+        # from a single-field struct so a null cell stays null.
+        data = data.with_columns(
+            pl.struct(items=pl.col(name))
+            .struct.json_encode()
+            .str.json_path_match("$.items")
+            .alias(name)
+            for name, dtype in data.schema.items()
+            if isinstance(dtype, pl.List)
+        )
+        data.write_csv(buffer, separator="\t" if ext == "tsv" else ",")
     elif ext == "xlsx":
         data.write_excel(buffer)
+    elif ext in TABLE_SUFFIXES:
+        raise NotImplementedError(f"Declared table format not implemented: {ext}")
     else:
         raise ValueError(
             f"Unsupported table format: {suffix}. "
