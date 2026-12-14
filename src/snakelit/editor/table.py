@@ -55,7 +55,9 @@ def schema_table(
     else:
 
         def render_form(problems: list[str]):
-            edited = create_form(frame, schema, key=key, errors=problems)
+            # Report errors from the edited values below, so fixing the last
+            # invalid cell can succeed on this run.
+            edited = create_form(frame, schema, key=key, errors=[])
             if schema:
                 edited, _ = coerce_frame(edited, schema, problems)
             st.session_state[f"{key}-data"] = edited
@@ -78,7 +80,8 @@ def schema_table(
             parsed = table.load(contents, suffix=format, errors=problems)
         if parsed is not None and schema:
             parsed, _ = coerce_frame(parsed, schema, problems)
-            problems.extend(table_errors(parsed, schema))
+            if not problems:
+                problems.extend(table_errors(parsed, schema))
         return problems
 
     return schema_editor(

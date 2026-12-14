@@ -81,6 +81,90 @@ def test_coerce_frame_decodes_json_arrays():
     assert coerced["tags"].to_list() == [["x", "y"]]
 
 
+@pytest.mark.parametrize(
+    ("types", "values", "dtype", "expected"),
+    [
+        (["null", "integer"], ["17", None], pl.Int64, [17, None]),
+        (["number", "null"], ["2.5", None], pl.Float64, [2.5, None]),
+        (["boolean", "null"], ["false", None], pl.Boolean, [False, None]),
+        (["string", "null"], ["007", None], pl.String, ["007", None]),
+        (["integer", "string"], ["007", "unknown"], pl.String, ["007", "unknown"]),
+    ],
+)
+def test_primitive_unions(types, values, dtype, expected):
+    schema = {"properties": {"value": {"type": types.copy()}}}
+    frame, _ = coerce_frame(pl.DataFrame({"value": values}), schema)
+    assert frame.schema["value"] == dtype
+    assert frame["value"].to_list() == expected
+    assert not table_errors(frame, schema)
+
+
+@pytest.mark.parametrize(
+    ("items", "encoded", "inner", "expected"),
+    [
+        ("string", '["001"]', pl.String, ["001"]),
+        (["integer", "null"], "[1,null]", pl.Int64, [1, None]),
+        ("number", "[1,2.25]", pl.Float64, [1.0, 2.25]),
+        ("boolean", "[true,false]", pl.Boolean, [True, False]),
+    ],
+)
+def test_nullable_arrays_use_the_item_dtype(items, encoded, inner, expected):
+    schema = {
+        "properties": {"x": {"type": ["array", "null"], "items": {"type": items}}}
+    }
+    for values in ([encoded, "[]", None], [[], None]):
+        frame, _ = coerce_frame(pl.DataFrame({"x": values}), schema)
+        assert frame.schema["x"] == pl.List(inner)
+        assert frame["x"].to_list() == (
+            [expected, [], None] if len(values) == 3 else [[], None]
+        )
+        assert not table_errors(frame, schema)
+
+
+@pytest.mark.parametrize("value", ["[1.5]", "[true]", '["bad"]'])
+def test_invalid_integer_array_is_preserved_for_validation(value):
+    schema = {"properties": {"x": {"type": "array", "items": {"type": "integer"}}}}
+    frame, changed = coerce_frame(pl.DataFrame({"x": [value]}), schema)
+    assert not changed
+    assert frame["x"].to_list() == [value]
+    assert table_errors(frame, schema)
+
+
+def test_only_declared_array_strings_are_decoded_as_json():
+    schema = {
+        "properties": {
+            "nums": {"type": "array", "items": {"type": "number"}},
+            "literal": {"type": "string"},
+            "either": {"type": ["array", "string"]},
+            "lists": {"type": "array", "items": {"type": "string"}},
+        }
+    }
+    values = {
+        "nums": ["[1e-06]"],
+        "literal": ["[1,2]"],
+        "either": ["[x, y]"],
+        "unknown": ["[]"],
+        "lists": [["[1]", "001"]],
+    }
+    errors = []
+    converted, _ = coerce_frame(pl.DataFrame(values), schema, errors)
+    assert not errors
+    assert converted.to_dict(as_series=False) == {**values, "nums": [[1e-6]]}
+
+
+def test_bad_array_cells_keep_the_column_and_report_only_their_rows():
+    schema = {"properties": {"x": {"type": "array", "items": {"type": "integer"}}}}
+    frame = pl.DataFrame(
+        {"x": ["[1]", "[2,", "[3]", "[yes, 001]", "[true]", "[1.5]", "5"]}
+    )
+    errors = []
+    result, changed = coerce_frame(frame, schema, errors)
+    assert not changed and result.equals(frame)
+    assert [error.partition(":")[0] for error in errors] == [
+        f"row {row}, column 'x'" for row in (1, 3, 4, 5, 6)
+    ]
+
+
 def test_coerce_frame_reports_multiple_values():
     frame = pl.DataFrame(
         {"sample": ["a"], "tags": pl.Series([["x", "y"]], dtype=pl.List(pl.String))}
