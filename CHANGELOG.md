@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.2](https://github.com/Hocnonsense/snakelit/compare/v0.3.1...v0.3.2) (2026-12-14)
+
+
+### Bug Fixes
+
+* read bad json ([#19](https://github.com/Hocnonsense/snakelit/issues/19)) ([ca3801f](https://github.com/Hocnonsense/snakelit/commit/ca3801f1e29acc84dbd3fa97947f590f3b513813))
+
 ## [0.3.1](https://github.com/Hocnonsense/snakelit/compare/v0.3.0...v0.3.1) (2026-12-14)
 
 
