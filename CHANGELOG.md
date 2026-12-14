@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.3](https://github.com/Hocnonsense/snakelit/compare/v0.3.2...v0.3.3) (2026-12-14)
+
+
+### Bug Fixes
+
+* preserve empty optional array cells ([#21](https://github.com/Hocnonsense/snakelit/issues/21)) ([f4f39e4](https://github.com/Hocnonsense/snakelit/commit/f4f39e4d4f29e4a23991c0fedd9f097b7ffc5c9a))
+
 ## [0.3.2](https://github.com/Hocnonsense/snakelit/compare/v0.3.1...v0.3.2) (2026-12-14)
 
 
